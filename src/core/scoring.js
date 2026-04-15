@@ -1,43 +1,52 @@
 import { getDayHourInZone } from "./time.js"
-import { getAvailability } from "./availability.js"
-import { getLocalDayStart } from "./week.js"
+import { getEffectiveTzAtTime } from "./travel.js"
+import { getLocalDayStart, getDayStartFromDate } from "./week.js"
+import { getAvailabilityFromSchedule } from "./availability.js"
 
-function getWeight(person, status) {
-  const weights = person.scoring || { free: 2, work: 1, sleep: -3 }
-  return weights[status] ?? 0
-}
+const SCORES = { free: 3, work: -2, sleep: -10 }
 
 export function getScoresForDay(state, selectedDay) {
-  const scores = Array(24).fill(0)
-  const dayStart = getLocalDayStart(state.baseTime, selectedDay)
+  const scores     = Array(48).fill(0)
+  const dayStart   = getLocalDayStart(state.baseTime, selectedDay)
+  const activities = state.activities || []
 
-  for (let h = 0; h < 24; h++) {
-    let score = 0
-    let blocked = false
+  for (let s = 0; s < 48; s++) {
+    let score = 0, blocked = false
+    const instant = new Date(dayStart.getTime() + s * 1800000)
 
     state.people.forEach(person => {
-      const instant = new Date(dayStart.getTime() + h * 60 * 60 * 1000)
-
-      const { day, hour } = getDayHourInZone(instant, person.tz)
-      const status = getAvailability(hour, person.availability, day)
-
-      if (status === "sleep" && person.hardBlock?.sleep) {
-        blocked = true
-      }
-
-      if (status === "work" && person.hardBlock?.work) {
-        blocked = true
-      }
-
-      score += getWeight(person, status)
+      const tz             = getEffectiveTzAtTime(person, instant)
+      const { day, slot }  = getDayHourInZone(instant, tz)
+      const status         = getAvailabilityFromSchedule(person, day, slot, activities)
+      if (status === "sleep" || status === "dnd") { blocked = true; return }
+      score += SCORES[status] ?? 0
     })
 
-    if (blocked) {
-      scores[h] = Number.NEGATIVE_INFINITY
-      continue
-    }
+    scores[s] = blocked ? Number.NEGATIVE_INFINITY : score
+  }
 
-    scores[h] = score
+  scores.hasAllowedHour = scores.some(Number.isFinite)
+  return scores
+}
+
+export function getScoresForDate(state, date) {
+  const scores     = Array(48).fill(0)
+  const dayStart   = getDayStartFromDate(date)
+  const activities = state.activities || []
+
+  for (let s = 0; s < 48; s++) {
+    let score = 0, blocked = false
+    const instant = new Date(dayStart.getTime() + s * 1800000)
+
+    state.people.forEach(person => {
+      const tz             = getEffectiveTzAtTime(person, instant)
+      const { day, slot }  = getDayHourInZone(instant, tz)
+      const status         = getAvailabilityFromSchedule(person, day, slot, activities)
+      if (status === "sleep" || status === "dnd") { blocked = true; return }
+      score += SCORES[status] ?? 0
+    })
+
+    scores[s] = blocked ? Number.NEGATIVE_INFINITY : score
   }
 
   scores.hasAllowedHour = scores.some(Number.isFinite)
@@ -45,6 +54,14 @@ export function getScoresForDay(state, selectedDay) {
 }
 
 export function getScores(state) {
+  if (state.selectedDate) return getScoresForDate(state, state.selectedDate)
   const selectedDay = state.selectedDay ?? state.baseTime.getDay()
   return getScoresForDay(state, selectedDay)
+}
+
+/** Format a slot index (0-47) as "HH:MM" */
+export function slotToTimeStr(slot) {
+  const h = Math.floor(slot / 2)
+  const m = (slot & 1) * 30
+  return `${String(h).padStart(2, "0")}:${m ? "30" : "00"}`
 }
